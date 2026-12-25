@@ -3,7 +3,6 @@ import { motion } from 'motion/react';
 import {
   Check,
   FileText,
-  Home,
   Layers,
   LayoutDashboard,
   LogIn,
@@ -17,19 +16,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  getRedirectResult,
-  onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
-  signOut,
-  User,
-} from 'firebase/auth';
-import {
-  auth,
-  googleProvider,
-  SUPER_ADMIN_EMAIL,
-} from './firebase';
+import { type User } from '@supabase/supabase-js';
+import { supabase } from './supabase';
 import {
   AuditLog,
   CartItem,
@@ -89,6 +77,10 @@ import { SettingsPage } from './pages/SettingsPage';
 import { MembersPage } from './pages/MembersPage';
 import { SuperAdminPage } from './pages/SuperAdminPage';
 import { ChatPage } from './pages/ChatPage';
+import { InfoPage } from './pages/InfoPage';
+import { NewsPage } from './pages/NewsPage';
+import { PromosPage } from './pages/PromosPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { CartDrawer } from './components/CartDrawer';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineSyncBanner } from './components/OfflineSyncBanner';
@@ -98,31 +90,12 @@ const STORAGE_KEYS = {
   cart: 'gis_app_cart_v2',
   inquiries: 'gis_app_inquiries_v2',
 };
-
-function getFirebaseAuthErrorCode(error: unknown): string | undefined {
-  return typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    typeof error.code === 'string'
-    ? error.code
-    : undefined;
-}
+const SUPER_ADMIN_EMAIL = 'cimentq@gmail.com';
 
 function getGoogleSignInErrorMessage(error: unknown): string {
-  const code = getFirebaseAuthErrorCode(error);
-
-  switch (code) {
-    case 'auth/unauthorized-domain':
-      return 'Domaine non autorisé dans Firebase Authentication.';
-    case 'auth/operation-not-allowed':
-      return 'La connexion Google n’est pas activée dans Firebase Authentication.';
-    case 'auth/network-request-failed':
-      return 'Connexion impossible. Vérifiez votre accès à Internet.';
-    case 'auth/popup-closed-by-user':
-      return 'Connexion Google annulée. Réessayez pour vous connecter.';
-    default:
-      return `Connexion Google impossible (${code ?? 'erreur inconnue'}).`;
-  }
+  const message =
+    error instanceof Error ? error.message : 'erreur inconnue';
+  return `Connexion Google impossible : ${message}`;
 }
 
 function loadStored<T>(key: string, fallback: T): T {
@@ -142,8 +115,8 @@ export default function App() {
   >('separated');
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
 
-  // Firebase Auth & Role state
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  // Supabase Auth & Role state
+  const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [actualRole, setActualRole] = useState<UserRole>('client');
   const [roleResolved, setRoleResolved] = useState(false);
@@ -199,22 +172,24 @@ export default function App() {
       ? previewRole
       : actualRole;
 
-  const currentUid = firebaseUser?.uid ?? 'guest-local';
+  const currentUid = authUser?.id ?? 'guest-local';
   const currentUserName =
-    firebaseUser?.displayName ||
-    firebaseUser?.email?.split('@')[0] ||
+    (typeof authUser?.user_metadata.full_name === 'string'
+      ? authUser.user_metadata.full_name
+      : undefined) ||
+    authUser?.email?.split('@')[0] ||
     'Visiteur GIS';
 
   const staffReaderUids = useMemo(() => {
     const uids = new Set<string>();
-    if (firebaseUser?.uid) uids.add(firebaseUser.uid);
+    if (authUser?.id) uids.add(authUser.id);
     members
       .filter((m) => m.active && m.uid)
       .forEach((m) => {
         if (m.uid) uids.add(m.uid);
       });
     return Array.from(uids).slice(0, 30);
-  }, [firebaseUser?.uid, members]);
+  }, [authUser?.id, members]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -265,11 +240,11 @@ export default function App() {
   }, []);
 
   const syncPendingTransactions = async () => {
-    if (!isOnline || !firebaseUser) return;
+    if (!isOnline || !authUser) return;
     setIsSyncingOutbox(true);
     try {
       const result = await flushOfflineOutbox({
-        isAuthenticated: Boolean(firebaseUser),
+        isAuthenticated: Boolean(authUser),
         executors: {
           invoice_upsert: ({ invoice, isNew }) =>
             saveSqlInvoice(invoice, isNew),
@@ -311,7 +286,7 @@ export default function App() {
             setMessagesByConv(ws.messagesByConv);
             if (ws.role === 'super_admin') setAuditLogs(ws.auditLogs);
             if (ws.priceAuditLogs) setPriceAuditLogs(ws.priceAuditLogs);
-            void saveOfflineSnapshot(`workspace_${firebaseUser.uid}`, ws);
+            void saveOfflineSnapshot(`workspace_${authUser.id}`, ws);
             if (loadedProducts.length > 0) {
               setProducts(loadedProducts);
               void saveOfflineSnapshot('products', loadedProducts);
@@ -327,13 +302,13 @@ export default function App() {
   };
 
   useEffect(() => {
-    if (isOnline && firebaseUser && roleResolved && pendingTransactions.length > 0) {
+    if (isOnline && authUser && roleResolved && pendingTransactions.length > 0) {
       void syncPendingTransactions();
     }
-  }, [isOnline, firebaseUser, roleResolved, pendingTransactions.length]);
+  }, [isOnline, authUser, roleResolved, pendingTransactions.length]);
 
   const recordAudit = async (action: string, targetLabel?: string) => {
-    if (!firebaseUser) return;
+    if (!authUser) return;
     if (!isOnline) {
       await enqueueOfflineTransaction('audit_log', `Journal : ${action}`, {
         actorName: currentUserName,
@@ -373,21 +348,28 @@ export default function App() {
     }
   };
 
-  // 1. Auth Listener & PostgreSQL Workspace Bootstrap (with offline snapshot fallback)
+  // 1. Supabase Auth listener
   useEffect(() => {
-    void getRedirectResult(auth)
-      .then((result) => {
-        if (result) showToast('Connexion réussie');
-      })
-      .catch((err: unknown) => {
-        console.error('Google Sign-In redirect error:', err);
-        showToast(getGoogleSignInErrorMessage(err));
-      });
-
-    const unsub = onAuthStateChanged(auth, async (user) => {
-      setFirebaseUser(user);
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      setAuthUser(session?.user ?? null);
       setAuthReady(true);
-      if (!user) {
+      if (event === 'SIGNED_IN') {
+        showToast('Connexion réussie');
+      }
+    });
+
+    return () => subscription.unsubscribe();
+  }, []);
+
+  // 2. PostgreSQL Workspace Bootstrap (with offline snapshot fallback)
+  useEffect(() => {
+    if (!authReady) return;
+    let active = true;
+
+    const loadWorkspace = async () => {
+      if (!authUser) {
         setActualRole('client');
         setPreviewRole(null);
         setRoleResolved(true);
@@ -398,15 +380,17 @@ export default function App() {
         setPriceAuditLogs([]);
         const guestSnap =
           await loadOfflineSnapshot<WorkspacePayload>('workspace_guest');
+        if (!active) return;
         setInvoices(guestSnap?.invoices ?? DEFAULT_INVOICES);
         setPurchaseOrders([]);
         return;
       }
 
       setRoleResolved(false);
-      const userSnapKey = `workspace_${user.uid}`;
+      const userSnapKey = `workspace_${authUser.id}`;
       try {
         const ws = await fetchSqlWorkspace();
+        if (!active) return;
         setActualRole(ws.role);
         setMembers(ws.members);
         setInvoices(ws.invoices);
@@ -420,6 +404,7 @@ export default function App() {
       } catch (err) {
         console.error('PostgreSQL workspace sync error:', err);
         const cachedWs = await loadOfflineSnapshot<WorkspacePayload>(userSnapKey);
+        if (!active) return;
         if (cachedWs) {
           setActualRole(cachedWs.role);
           setMembers(cachedWs.members);
@@ -429,16 +414,20 @@ export default function App() {
           setMessagesByConv(cachedWs.messagesByConv);
           setAuditLogs(cachedWs.auditLogs);
           setPriceAuditLogs(cachedWs.priceAuditLogs ?? []);
-        } else if ((user.email || '').toLowerCase() === SUPER_ADMIN_EMAIL) {
+        } else if ((authUser.email || '').toLowerCase() === SUPER_ADMIN_EMAIL) {
           setActualRole('super_admin');
         } else {
           setActualRole('client');
         }
         setRoleResolved(true);
       }
-    });
-    return () => unsub();
-  }, []);
+    };
+
+    void loadWorkspace();
+    return () => {
+      active = false;
+    };
+  }, [authReady, authUser]);
 
   // 2. Public Products & Store Settings from PostgreSQL (with offline IndexedDB snapshot)
   useEffect(() => {
@@ -497,7 +486,7 @@ export default function App() {
 
   // 3. Periodic Background Refresh for Authenticated Team Members
   useEffect(() => {
-    if (!firebaseUser || !roleResolved || !isOnline) return;
+    if (!authUser || !roleResolved || !isOnline) return;
     const intervalId = window.setInterval(async () => {
       if (
         document.visibilityState !== 'visible' ||
@@ -523,7 +512,7 @@ export default function App() {
         if (ws.priceAuditLogs) {
           setPriceAuditLogs(ws.priceAuditLogs);
         }
-        void saveOfflineSnapshot(`workspace_${firebaseUser.uid}`, ws);
+        void saveOfflineSnapshot(`workspace_${authUser.id}`, ws);
         if (loadedProducts.length > 0) {
           setProducts(loadedProducts);
           void saveOfflineSnapshot('products', loadedProducts);
@@ -534,33 +523,34 @@ export default function App() {
     }, 15000);
 
     return () => window.clearInterval(intervalId);
-  }, [firebaseUser, roleResolved, isOnline]);
+  }, [authUser, roleResolved, isOnline]);
 
   // Auth Actions
   const handleSignInGoogle = async () => {
     try {
-      await signInWithPopup(auth, googleProvider);
-      showToast('Connexion réussie');
+      const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: {
+          redirectTo: new URL(
+            window.location.pathname,
+            window.location.origin
+          ).toString(),
+        },
+      });
+      if (error) throw error;
     } catch (err) {
-      const code = getFirebaseAuthErrorCode(err);
-      if (code === 'auth/popup-blocked') {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectError) {
-          console.error('Google Sign-In redirect error:', redirectError);
-          showToast(getGoogleSignInErrorMessage(redirectError));
-          return;
-        }
-      }
-
       console.error('Google Sign-In error:', err);
       showToast(getGoogleSignInErrorMessage(err));
     }
   };
 
   const handleSignOut = async () => {
-    await signOut(auth);
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      console.error('Sign-out error:', error);
+      showToast(`Déconnexion impossible : ${error.message}`);
+      return;
+    }
     setPreviewRole(null);
     showToast('Session déconnectée');
   };
@@ -631,8 +621,8 @@ export default function App() {
     nextInvoices: Invoice[],
     nextPurchaseOrders: PurchaseOrder[] = purchaseOrders
   ) => {
-    const snapKey = firebaseUser
-      ? `workspace_${firebaseUser.uid}`
+    const snapKey = authUser
+      ? `workspace_${authUser.id}`
       : 'workspace_guest';
     void saveOfflineSnapshot(snapKey, {
       role: actualRole,
@@ -705,7 +695,7 @@ export default function App() {
       );
     };
 
-    if (firebaseUser) {
+    if (authUser) {
       if (!isOnline) {
         await queueOfflineInvoice();
         return;
@@ -743,7 +733,7 @@ export default function App() {
     setInvoices(nextInvoices);
     persistWorkspaceSnapshot(nextInvoices);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queueDelete = async () => {
         await enqueueOfflineTransaction(
           'invoice_delete',
@@ -781,7 +771,7 @@ export default function App() {
     setProducts(nextProducts);
     void saveOfflineSnapshot('products', nextProducts);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queueAdd = async () => {
         await enqueueOfflineTransaction(
           'product_upsert',
@@ -822,7 +812,7 @@ export default function App() {
     setProducts(nextProducts);
     void saveOfflineSnapshot('products', nextProducts);
 
-    if (firebaseUser) {
+    if (authUser) {
       const priceOrMarginChanged =
         previous &&
         (previous.priceFcfa !== updated.priceFcfa ||
@@ -879,7 +869,7 @@ export default function App() {
     setCart((prev) => prev.filter((c) => c.productId !== productId));
     void saveOfflineSnapshot('products', nextProducts);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queueDel = async () => {
         await enqueueOfflineTransaction(
           'product_delete',
@@ -924,7 +914,7 @@ export default function App() {
     setPurchaseOrders(nextPOs);
     persistWorkspaceSnapshot(invoices, nextPOs);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queuePo = async () => {
         await enqueueOfflineTransaction(
           'purchase_order_upsert',
@@ -992,7 +982,7 @@ export default function App() {
     void saveOfflineSnapshot('products', nextProducts);
     persistWorkspaceSnapshot(invoices, nextPOs);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queueReceive = async () => {
         await enqueueOfflineTransaction(
           'purchase_order_status',
@@ -1042,7 +1032,7 @@ export default function App() {
     setPurchaseOrders(nextPOs);
     persistWorkspaceSnapshot(invoices, nextPOs);
 
-    if (firebaseUser) {
+    if (authUser) {
       const queueDelPo = async () => {
         await enqueueOfflineTransaction(
           'purchase_order_delete',
@@ -1076,18 +1066,26 @@ export default function App() {
   };
 
   const handleSaveMember = async (member: Member, isNew: boolean) => {
+    const previousMembers = members;
     setMembers((prev) => {
       if (isNew) return [member, ...prev];
       return prev.map((m) => (m.id === member.id ? member : m));
     });
-    if (firebaseUser) {
+    if (authUser) {
       try {
-        await saveSqlMember(member, isNew);
+        const savedMember = await saveSqlMember(member, isNew);
+        setMembers((prev) => {
+          if (isNew) {
+            return [savedMember, ...prev.filter((m) => m.id !== savedMember.id)];
+          }
+          return prev.map((m) => (m.id === savedMember.id ? savedMember : m));
+        });
         await recordAudit(
           isNew ? 'Ajout membre & rôle' : 'Mise à jour rôle membre',
-          `${member.fullName} → ${getRoleLabel(member.role)}`
+          `${savedMember.fullName} → ${getRoleLabel(savedMember.role)}`
         );
       } catch (err) {
+        setMembers(previousMembers);
         console.error('Failed to save member in PostgreSQL:', err);
         showToast('Erreur sauvegarde membre PostgreSQL');
         return;
@@ -1097,12 +1095,14 @@ export default function App() {
   };
 
   const handleDeleteMember = async (member: Member) => {
+    const previousMembers = members;
     setMembers((prev) => prev.filter((m) => m.id !== member.id));
-    if (firebaseUser) {
+    if (authUser) {
       try {
         await deleteSqlMember(member.id);
         await recordAudit('Suppression membre', member.fullName);
       } catch (err) {
+        setMembers(previousMembers);
         console.error('Failed to delete member in PostgreSQL:', err);
         showToast('Erreur suppression membre PostgreSQL');
         return;
@@ -1113,7 +1113,7 @@ export default function App() {
 
   const handleCreateConversation = async (conv: Conversation) => {
     setConversations((prev) => [conv, ...prev]);
-    if (firebaseUser) {
+    if (authUser) {
       try {
         await createSqlConversation(conv);
         await recordAudit('Création conversation', conv.title);
@@ -1128,7 +1128,7 @@ export default function App() {
       ...prev,
       [convId]: [...(prev[convId] ?? []), msg],
     }));
-    if (firebaseUser) {
+    if (authUser) {
       try {
         await sendSqlMessage(convId, msg);
       } catch (err) {
@@ -1141,7 +1141,7 @@ export default function App() {
     setSettings(next);
     void saveOfflineSnapshot('settings', next);
     if (
-      firebaseUser &&
+      authUser &&
       (actualRole === 'super_admin' || actualRole === 'admin_patron')
     ) {
       if (!isOnline) {
@@ -1180,7 +1180,7 @@ export default function App() {
     setInquiries([]);
     localStorage.clear();
     if (
-      firebaseUser &&
+      authUser &&
       (actualRole === 'super_admin' || actualRole === 'admin_patron')
     ) {
       void saveSqlSettings(DEFAULT_SETTINGS).catch((err) =>
@@ -1197,13 +1197,10 @@ export default function App() {
 
   const topNavItems: { id: PageId; label: string }[] = [
     { id: 'home', label: 'Accueil' },
-    ...(isExecutiveRole
-      ? [{ id: 'dashboard' as PageId, label: 'Tableau de bord' }]
-      : []),
-    { id: 'catalog', label: 'Catalogue' },
-    { id: 'invoices', label: 'Factures' },
-    { id: 'chat', label: 'Messages' },
-    { id: 'settings', label: 'Paramètres' },
+    { id: 'infos', label: 'Infos' },
+    { id: 'actualites', label: 'Actualité' },
+    { id: 'promos', label: 'Promo' },
+    { id: 'profile', label: 'Profil' },
   ];
 
   const sidebarItems: {
@@ -1211,8 +1208,8 @@ export default function App() {
     label: string;
     icon: React.ComponentType<{ className?: string }>;
     visible: boolean;
+    poleFilter?: ProductPole | 'separated';
   }[] = [
-    { id: 'home', label: 'Accueil GIS', icon: Home, visible: true },
     {
       id: 'dashboard',
       label: 'Tableau de bord',
@@ -1224,6 +1221,27 @@ export default function App() {
       label: 'Tarifs séparés & Stock',
       icon: Layers,
       visible: true,
+    },
+    {
+      id: 'catalog',
+      label: 'Ciment',
+      icon: Layers,
+      visible: true,
+      poleFilter: 'ciment',
+    },
+    {
+      id: 'catalog',
+      label: 'Quincaillerie',
+      icon: Layers,
+      visible: true,
+      poleFilter: 'quincaillerie',
+    },
+    {
+      id: 'catalog',
+      label: 'Boissons',
+      icon: ShoppingBag,
+      visible: true,
+      poleFilter: 'boissons',
     },
     { id: 'studio', label: 'Studio d’affiche', icon: Palette, visible: true },
     { id: 'invoices', label: 'Factures & Devis', icon: FileText, visible: true },
@@ -1292,8 +1310,8 @@ export default function App() {
         </div>
       )}
       {/* Top Bar Contract: 3 zones separated by gap-8 */}
-      <header className="no-print sticky top-0 z-30 h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800">
-        <div className="max-w-[1440px] h-full mx-auto px-4 lg:px-6 flex items-center justify-between gap-8">
+      <header className="no-print sticky top-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-[1440px] h-14 mx-auto px-4 lg:px-6 flex items-center justify-between gap-8">
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
@@ -1317,7 +1335,7 @@ export default function App() {
           </div>
 
           <nav
-            className="hidden md:flex items-center gap-7 text-sm font-medium text-slate-600 dark:text-slate-300"
+            className="hidden md:flex min-w-0 flex-1 items-center justify-center gap-2 xl:gap-4 2xl:gap-7 overflow-x-auto text-sm font-medium text-slate-600 dark:text-slate-300"
             aria-label="Navigation principale"
           >
             {topNavItems.map((item) => {
@@ -1363,6 +1381,28 @@ export default function App() {
             </motion.button>
           </div>
         </div>
+        <nav
+          className="md:hidden max-w-[1440px] mx-auto flex items-center gap-5 overflow-x-auto px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300"
+          aria-label="Navigation principale"
+        >
+          {topNavItems.map((item) => {
+            const isActive = activePage === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handleNavigate(item.id)}
+                className={`py-1 whitespace-nowrap shrink-0 cursor-pointer ${
+                  isActive
+                    ? 'text-slate-900 dark:text-white font-semibold'
+                    : 'hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
       </header>
 
       {/* Role Preview Banner if active */}
@@ -1390,12 +1430,17 @@ export default function App() {
               .filter((it) => it.visible)
               .map((item) => {
                 const Icon = item.icon;
-                const isActive = activePage === item.id;
+                const isActive =
+                  activePage === item.id &&
+                  (item.id !== 'catalog' ||
+                    (item.poleFilter ?? 'separated') === catalogPoleFilter);
                 return (
                   <button
-                    key={item.id}
+                    key={`${item.id}-${item.poleFilter ?? 'default'}`}
                     type="button"
-                    onClick={() => handleNavigate(item.id)}
+                    onClick={() =>
+                      handleNavigate(item.id, item.poleFilter)
+                    }
                     className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-[#0F2342] text-white dark:bg-[#D9531E]'
@@ -1413,14 +1458,14 @@ export default function App() {
           <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3">
             {!authReady ? (
               <p className="text-xs text-slate-400">Vérification session...</p>
-            ) : firebaseUser ? (
+            ) : authUser ? (
               <div className="space-y-2.5">
                 <div>
                   <p className="text-xs font-bold text-slate-900 dark:text-white truncate">
                     {currentUserName}
                   </p>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                    {firebaseUser.email}
+                    {authUser.email}
                   </p>
                   <p className="text-[11px] font-semibold text-[#D9531E] mt-0.5">
                     {getRoleLabel(effectiveRole)}
@@ -1456,7 +1501,7 @@ export default function App() {
         {/* Mobile Drawer Sidebar */}
         {isMobileSidebarOpen && (
           <div className="no-print lg:hidden fixed inset-0 z-40 bg-slate-950/50 flex">
-            <aside className="w-72 bg-white dark:bg-slate-900 h-full p-5 flex flex-col justify-between shadow-2xl">
+            <aside className="w-72 bg-white dark:bg-slate-900 h-full p-5 flex flex-col justify-between overflow-y-auto shadow-2xl">
               <div className="space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
                   <span className="font-display font-bold text-base">
@@ -1475,12 +1520,18 @@ export default function App() {
                     .filter((it) => it.visible)
                     .map((item) => {
                       const Icon = item.icon;
-                      const isActive = activePage === item.id;
+                      const isActive =
+                        activePage === item.id &&
+                        (item.id !== 'catalog' ||
+                          (item.poleFilter ?? 'separated') ===
+                            catalogPoleFilter);
                       return (
                         <button
-                          key={item.id}
+                          key={`${item.id}-${item.poleFilter ?? 'default'}`}
                           type="button"
-                          onClick={() => handleNavigate(item.id)}
+                          onClick={() =>
+                            handleNavigate(item.id, item.poleFilter)
+                          }
                           className={`w-full flex items-center gap-3 px-3.5 py-2.5 text-xs font-semibold rounded-lg cursor-pointer ${
                             isActive
                               ? 'bg-[#0F2342] text-white dark:bg-[#D9531E]'
@@ -1496,7 +1547,7 @@ export default function App() {
               </div>
 
               <div className="pt-4 border-t border-slate-200 dark:border-slate-800">
-                {firebaseUser ? (
+                {authUser ? (
                   <div className="space-y-2">
                     <p className="text-xs font-bold truncate">
                       {currentUserName}
@@ -1529,6 +1580,32 @@ export default function App() {
         {/* Right Content Column: Main + Quiet Footer */}
         <div className="flex-1 min-w-0 flex flex-col min-h-[calc(100vh-3.5rem)]">
           <main className="flex-1">
+            {activePage === 'infos' && <InfoPage settings={settings} />}
+
+            {activePage === 'actualites' && (
+              <NewsPage
+                products={products}
+                settings={settings}
+                canManageLandListings={
+                  actualRole === 'super_admin' ||
+                  actualRole === 'admin_patron'
+                }
+              />
+            )}
+
+            {activePage === 'promos' && <PromosPage products={products} />}
+
+            {activePage === 'profile' && (
+              <ProfilePage
+                isAuthenticated={Boolean(authUser)}
+                name={currentUserName}
+                email={authUser?.email ?? ''}
+                role={actualRole}
+                onSignIn={() => void handleSignInGoogle()}
+                onSignOut={() => void handleSignOut()}
+              />
+            )}
+
             {activePage === 'home' && (
               <HomePage
                 settings={settings}
@@ -1540,7 +1617,7 @@ export default function App() {
             )}
 
             {activePage === 'dashboard' &&
-              (!firebaseUser ? (
+              (!authUser ? (
                 renderAuthRequiredCard(
                   'Connectez-vous pour accéder au Tableau de bord Direction'
                 )
@@ -1578,7 +1655,7 @@ export default function App() {
                 currentUserName={currentUserName}
                 currentRole={effectiveRole}
                 staffReaderUids={staffReaderUids}
-                isAuthenticated={Boolean(firebaseUser)}
+                isAuthenticated={Boolean(authUser)}
                 initialPole={catalogPoleFilter}
                 onAddToCart={handleAddToCart}
                 onAddProduct={handleAddProduct}
@@ -1617,7 +1694,7 @@ export default function App() {
             )}
 
             {activePage === 'chat' &&
-              (!firebaseUser ? (
+              (!authUser ? (
                 renderAuthRequiredCard(
                   'Connectez-vous pour accéder aux conversations'
                 )
@@ -1635,7 +1712,7 @@ export default function App() {
               ))}
 
             {activePage === 'members' &&
-              (!firebaseUser ? (
+              (!authUser ? (
                 renderAuthRequiredCard(
                   'Connectez-vous pour gérer les membres et rôles'
                 )
@@ -1650,7 +1727,7 @@ export default function App() {
               ))}
 
             {activePage === 'super_admin' &&
-              (!firebaseUser
+              (!authUser
                 ? renderAuthRequiredCard(
                     'Connexion Créateur requise pour la console Super Admin'
                   )
@@ -1733,7 +1810,7 @@ export default function App() {
         isSyncing={isSyncingOutbox}
         pendingTransactions={pendingTransactions}
         lastSyncedCount={lastSyncedCount}
-        isAuthenticated={Boolean(firebaseUser)}
+        isAuthenticated={Boolean(authUser)}
         onSyncNow={() => void syncPendingTransactions()}
         onDiscardPending={(id) => void discardOfflineTransaction(id)}
       />

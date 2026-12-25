@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   Conversation,
   Invoice,
+  LandListing,
   Member,
   Product,
   PurchaseOrder,
@@ -164,6 +165,32 @@ export async function syncSettingsToSupabase(
     if (error) logSupabaseSyncIssue('upsert store_settings', error);
   } catch (err) {
     console.warn('Supabase sync settings error:', err);
+  }
+}
+
+export async function syncLandListingToSupabase(
+  listing: LandListing
+): Promise<void> {
+  const sb = getSupabaseClient();
+  if (!sb) return;
+  try {
+    const { error } = await sb.from('land_listings').upsert(
+      {
+        id: listing.id,
+        title: listing.title,
+        location: listing.location,
+        price_fcfa: listing.priceFcfa,
+        description: listing.description,
+        contact_phone: listing.contactPhone,
+        is_published: listing.isPublished,
+        created_at: listing.createdAt,
+        updated_at: listing.updatedAt,
+      },
+      { onConflict: 'id' }
+    );
+    if (error) logSupabaseSyncIssue('upsert land listing', error);
+  } catch (err) {
+    console.warn('Supabase sync land listing error:', err);
   }
 }
 

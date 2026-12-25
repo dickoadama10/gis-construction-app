@@ -7,9 +7,13 @@ import { type AuthRequest, requireAuth } from './src/middleware/auth.ts';
 import {
   addMessageRecord,
   createConversationRecord,
+  getMemberById,
   getOrSeedSettings,
   insertAuditLog,
+  listLandListingsForAdmin,
   listAuditLogs,
+  listPublicActivity,
+  listPublishedLandListings,
   listPriceAuditLogs,
   listConversationsAndMessages,
   listInvoicesForUser,
@@ -23,6 +27,7 @@ import {
   syncAllRecordsToSupabase,
   updatePurchaseOrderStatus,
   upsertInvoiceWithItems,
+  upsertLandListing,
   upsertMember,
   upsertProduct,
   upsertPurchaseOrderWithItems,
@@ -32,12 +37,14 @@ import {
   type ChatMessage,
   type Conversation,
   type Invoice,
+  type LandListing,
   type Member,
   type Product,
   type ProductPole,
   type PurchaseOrder,
   type StoreSettings,
   type UserRole,
+  ALL_STAFF_ROLES,
   WORKER_ROLES,
 } from './src/types/app.ts';
 
@@ -45,6 +52,112 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+function canManageLandListings(role: UserRole): boolean {
+  return role === 'super_admin' || role === 'admin_patron';
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isStaffRole(value: unknown): value is Member['role'] {
+  return ALL_STAFF_ROLES.some((role) => role === value);
+}
+
+function parseMember(value: unknown, idOverride?: string): Member | null {
+  if (!isRecord(value)) return null;
+
+  const id = idOverride ?? value.id;
+  const fullName = typeof value.fullName === 'string' ? value.fullName.trim() : '';
+  const email =
+    typeof value.email === 'string' ? value.email.trim().toLowerCase() : '';
+  const phone = typeof value.phone === 'string' ? value.phone.trim() : '';
+  const role = value.role;
+  const staffViewerUids = value.staffViewerUids ?? [];
+
+  if (
+    typeof id !== 'string' ||
+    id.length < 1 ||
+    id.length > 120 ||
+    fullName.length < 2 ||
+    fullName.length > 120 ||
+    email.length > 254 ||
+    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+    phone.length > 30 ||
+    !isStaffRole(role) ||
+    typeof value.active !== 'boolean' ||
+    !Array.isArray(staffViewerUids) ||
+    staffViewerUids.length > 30 ||
+    !staffViewerUids.every((uid) => typeof uid === 'string' && uid.length <= 128)
+  ) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id,
+    fullName,
+    email,
+    phone,
+    role,
+    active: value.active,
+    assignedByUid: '',
+    staffViewerUids,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+function parseLandListing(
+  value: unknown,
+  idOverride?: string
+): LandListing | null {
+  if (!isRecord(value)) return null;
+
+  const id = idOverride ?? value.id;
+  const title = typeof value.title === 'string' ? value.title.trim() : '';
+  const location =
+    typeof value.location === 'string' ? value.location.trim() : '';
+  const description =
+    typeof value.description === 'string' ? value.description.trim() : '';
+  const contactPhone =
+    typeof value.contactPhone === 'string' ? value.contactPhone.trim() : '';
+  const priceFcfa = value.priceFcfa;
+  if (
+    typeof id !== 'string' ||
+    id.length < 1 ||
+    id.length > 120 ||
+    title.length < 2 ||
+    title.length > 120 ||
+    location.length < 2 ||
+    location.length > 200 ||
+    description.length < 5 ||
+    description.length > 2000 ||
+    contactPhone.length < 8 ||
+    contactPhone.length > 30 ||
+    typeof priceFcfa !== 'number' ||
+    !Number.isSafeInteger(priceFcfa) ||
+    priceFcfa <= 0 ||
+    typeof value.isPublished !== 'boolean'
+  ) {
+    return null;
+  }
+
+  const now = new Date().toISOString();
+  return {
+    id,
+    title,
+    location,
+    priceFcfa,
+    description,
+    contactPhone,
+    isPublished: value.isPublished,
+    createdAt:
+      typeof value.createdAt === 'string' ? value.createdAt : now,
+    updatedAt: now,
+  };
+}
 
 function canEditProductPole(role: UserRole, pole: ProductPole): boolean {
   if (role === 'super_admin' || role === 'admin_patron') return true;
@@ -85,10 +198,94 @@ async function startServer() {
     }
   });
 
+  app.get('/api/public-activity', async (_req, res) => {
+    try {
+      res.json(await listPublicActivity());
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Erreur chargement actualités';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get('/api/land-listings', async (_req, res) => {
+    try {
+      res.json(await listPublishedLandListings());
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : 'Erreur chargement terrains';
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.get(
+    '/api/admin/land-listings',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      if (!canManageLandListings(req.userRole ?? 'client')) {
+        res.status(403).json({ error: 'Accès réservé au Patron / Super Admin.' });
+        return;
+      }
+      try {
+        res.json(await listLandListingsForAdmin());
+      } catch (error) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : 'Erreur chargement annonces de terrains';
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+
+  app.post('/api/land-listings', requireAuth, async (req: AuthRequest, res) => {
+    if (!canManageLandListings(req.userRole ?? 'client')) {
+      res.status(403).json({ error: 'Accès réservé au Patron / Super Admin.' });
+      return;
+    }
+    const listing = parseLandListing(req.body);
+    if (!listing) {
+      res.status(400).json({ error: 'Informations de terrain invalides.' });
+      return;
+    }
+    try {
+      res.status(201).json(await upsertLandListing(listing));
+    } catch (error) {
+      const msg =
+        error instanceof Error ? error.message : "Erreur enregistrement terrain";
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  app.put(
+    '/api/land-listings/:id',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      if (!canManageLandListings(req.userRole ?? 'client')) {
+        res.status(403).json({ error: 'Accès réservé au Patron / Super Admin.' });
+        return;
+      }
+      const listing = parseLandListing(req.body, req.params.id);
+      if (!listing) {
+        res.status(400).json({ error: 'Informations de terrain invalides.' });
+        return;
+      }
+      try {
+        res.json(await upsertLandListing(listing));
+      } catch (error) {
+        const msg =
+          error instanceof Error
+            ? error.message
+            : 'Erreur mise à jour terrain';
+        res.status(500).json({ error: msg });
+      }
+    }
+  );
+
   // Authenticated Workspace Bootstrap
   app.get('/api/workspace', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const uid = req.user!.uid;
+      const uid = req.user!.id;
       const role: UserRole = req.userRole ?? 'client';
 
       const [
@@ -197,7 +394,11 @@ async function startServer() {
   // Member Mutations
   app.post('/api/members', requireAuth, async (req: AuthRequest, res) => {
     const role: UserRole = req.userRole ?? 'client';
-    const member = req.body as Member;
+    const member = parseMember(req.body);
+    if (!member) {
+      res.status(400).json({ error: 'Informations membre invalides.' });
+      return;
+    }
     const allowed =
       role === 'super_admin' ||
       (role === 'admin_patron' && WORKER_ROLES.includes(member.role));
@@ -206,7 +407,15 @@ async function startServer() {
       return;
     }
     try {
-      const saved = await upsertMember(member);
+      if (await getMemberById(member.id)) {
+        res.status(409).json({ error: 'Ce membre existe déjà.' });
+        return;
+      }
+      const saved = await upsertMember({
+        ...member,
+        uid: undefined,
+        assignedByUid: req.user!.id,
+      });
       res.status(201).json(saved);
     } catch (error) {
       const msg =
@@ -217,16 +426,32 @@ async function startServer() {
 
   app.put('/api/members/:id', requireAuth, async (req: AuthRequest, res) => {
     const role: UserRole = req.userRole ?? 'client';
-    const member = { ...(req.body as Member), id: req.params.id };
-    const allowed =
-      role === 'super_admin' ||
-      (role === 'admin_patron' && WORKER_ROLES.includes(member.role));
-    if (!allowed) {
-      res.status(403).json({ error: 'Permission insuffisante pour ce rôle.' });
+    const member = parseMember(req.body, req.params.id);
+    if (!member) {
+      res.status(400).json({ error: 'Informations membre invalides.' });
       return;
     }
     try {
-      const saved = await upsertMember(member);
+      const existing = await getMemberById(req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Membre introuvable.' });
+        return;
+      }
+      const allowed =
+        role === 'super_admin' ||
+        (role === 'admin_patron' &&
+          WORKER_ROLES.includes(existing.role) &&
+          WORKER_ROLES.includes(member.role));
+      if (!allowed || existing.role === 'super_admin') {
+        res.status(403).json({ error: 'Permission insuffisante pour ce rôle.' });
+        return;
+      }
+      const saved = await upsertMember({
+        ...member,
+        uid: existing.uid,
+        assignedByUid: existing.assignedByUid,
+        createdAt: existing.createdAt,
+      });
       res.json(saved);
     } catch (error) {
       const msg =
@@ -242,6 +467,18 @@ async function startServer() {
       return;
     }
     try {
+      const existing = await getMemberById(req.params.id);
+      if (!existing) {
+        res.status(404).json({ error: 'Membre introuvable.' });
+        return;
+      }
+      if (
+        existing.role === 'super_admin' ||
+        (role === 'admin_patron' && !WORKER_ROLES.includes(existing.role))
+      ) {
+        res.status(403).json({ error: 'Permission insuffisante.' });
+        return;
+      }
       await removeMember(req.params.id);
       res.json({ ok: true });
     } catch (error) {
@@ -430,7 +667,7 @@ async function startServer() {
   // Audit Log Append
   app.post('/api/audit-logs', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const uid = req.user!.uid;
+      const uid = req.user!.id;
       const role: UserRole = req.userRole ?? 'client';
       const body = req.body as {
         actorName: string;
@@ -439,7 +676,12 @@ async function startServer() {
       };
       const saved = await insertAuditLog(
         uid,
-        body.actorName || req.user!.name || req.user!.email || 'Utilisateur',
+        body.actorName ||
+          (typeof req.user!.user_metadata.full_name === 'string'
+            ? req.user!.user_metadata.full_name
+            : '') ||
+          req.user!.email ||
+          'Utilisateur',
         role,
         body.action,
         body.targetLabel
@@ -460,7 +702,7 @@ async function startServer() {
       return;
     }
     try {
-      const summary = await syncAllRecordsToSupabase(req.user!.uid);
+      const summary = await syncAllRecordsToSupabase(req.user!.id);
       res.json({ ok: true, ...summary });
     } catch (error) {
       const msg =

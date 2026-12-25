@@ -14,7 +14,11 @@ export type PageId =
   | 'chat'
   | 'members'
   | 'super_admin'
-  | 'settings';
+  | 'settings'
+  | 'infos'
+  | 'actualites'
+  | 'promos'
+  | 'profile';
 
 export type ProductPole = 'ciment' | 'quincaillerie' | 'boissons';
 
@@ -210,6 +214,31 @@ export interface AuditLog {
   action: string;
   targetLabel?: string;
   createdAt: string;
+}
+
+export interface PublicActivityEvent {
+  id: string;
+  type: 'price_change' | 'restock';
+  createdAt: string;
+  productId?: string;
+  productName?: string;
+  oldRetailPriceFcfa?: number;
+  newRetailPriceFcfa?: number;
+  oldWholesalePriceFcfa?: number;
+  newWholesalePriceFcfa?: number;
+  detail?: string;
+}
+
+export interface LandListing {
+  id: string;
+  title: string;
+  location: string;
+  priceFcfa: number;
+  description: string;
+  contactPhone: string;
+  isPublished: boolean;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface ContactInquiry {

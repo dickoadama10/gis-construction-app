@@ -69,6 +69,10 @@ export const HomePage: React.FC<HomePageProps> = ({
   onAddInquiry,
 }) => {
   const { poster } = settings;
+  const locationImageSrc =
+    window.location.protocol === 'file:'
+      ? './public/effacer-completement-toutes-les-mentions-aude-et-leur.jpg'
+      : './effacer-completement-toutes-les-mentions-aude-et-leur.jpg';
   const [copiedPhone, setCopiedPhone] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -77,6 +81,8 @@ export const HomePage: React.FC<HomePageProps> = ({
   const [formError, setFormError] = useState<string | null>(null);
   const [formSent, setFormSent] = useState(false);
   const [isStorefrontLightboxOpen, setIsStorefrontLightboxOpen] =
+    useState(false);
+  const [isLandmarkLightboxOpen, setIsLandmarkLightboxOpen] =
     useState(false);
 
   const cimentCount = products.filter((p) => p.pole === 'ciment').length;
@@ -132,6 +138,21 @@ export const HomePage: React.FC<HomePageProps> = ({
     <div className="space-y-14 pb-16">
       {/* Hero Section */}
       <section className="bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+        <div className="max-w-[1200px] mx-auto px-6 pt-6">
+          <figure className="relative h-48 sm:h-56 lg:h-64 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+            <img
+              src={locationImageSrc}
+              alt="Façade du point de vente Galilée Ivoire Service"
+              className="w-full h-full object-cover"
+            />
+            <figcaption className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 to-transparent px-5 pb-4 pt-12 text-white">
+              <p className="text-sm font-semibold">Notre point de vente</p>
+              <p className="mt-1 text-xs text-white/85">
+                {poster.location}
+              </p>
+            </figcaption>
+          </figure>
+        </div>
         <div className="max-w-[1200px] mx-auto px-6 py-12 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
           <div className="lg:col-span-7 space-y-5">
             <div className="flex items-center gap-3">
@@ -406,7 +427,7 @@ export const HomePage: React.FC<HomePageProps> = ({
             </p>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {/* Storefront Photo */}
             <figure className="space-y-2.5">
               <div className="relative group rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 aspect-video">
@@ -460,6 +481,35 @@ export const HomePage: React.FC<HomePageProps> = ({
                     Vidéo panoramique d’accès :
                   </strong>{' '}
                   repérez facilement la voie d’accès, l’espace fers à béton et le pylône télécom situé à proximité immédiate.
+                </span>
+              </figcaption>
+            </figure>
+
+            {/* Visual Landmark */}
+            <figure className="space-y-2.5">
+              <div className="relative group rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 aspect-video">
+                <img
+                  src={locationImageSrc}
+                  alt="Façade du point de vente Galilée Ivoire Service"
+                  className="w-full h-full object-cover"
+                />
+                <button
+                  type="button"
+                  onClick={() => setIsLandmarkLightboxOpen(true)}
+                  className="absolute bottom-3 right-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-950/75 hover:bg-slate-950 rounded-lg backdrop-blur-xs transition-colors cursor-pointer"
+                  aria-label="Agrandir le repère visuel du point de vente"
+                >
+                  <Maximize2 className="w-3.5 h-3.5" />
+                  Agrandir
+                </button>
+              </div>
+              <figcaption className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <MapPin className="w-4 h-4 text-[#D9531E] shrink-0 mt-0.5" />
+                <span>
+                  <strong className="text-slate-900 dark:text-white">
+                    Repère du point de vente :
+                  </strong>{' '}
+                  utilisez cette vue pour reconnaître l’environnement et confirmer l’emplacement avant votre arrivée.
                 </span>
               </figcaption>
             </figure>
@@ -727,6 +777,40 @@ export const HomePage: React.FC<HomePageProps> = ({
             <img
               src="/assets/aistudio/WhatsApp_Image_2026-11-20_at_10.32.01_510dda49.jpeg"
               alt="Façade réelle du magasin Galilée Ivoire Service"
+              className="w-full max-h-[80vh] object-contain bg-black"
+            />
+          </div>
+        </div>
+      )}
+
+      {isLandmarkLightboxOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Photo agrandie du repère du point de vente"
+          onClick={() => setIsLandmarkLightboxOpen(false)}
+        >
+          <div
+            className="relative max-w-4xl w-full bg-slate-900 border border-slate-700 rounded-xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-white">
+              <p className="text-xs font-semibold">
+                {poster.companyName} — Repère visuel du point de vente
+              </p>
+              <button
+                type="button"
+                onClick={() => setIsLandmarkLightboxOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+                aria-label="Fermer l’aperçu"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={locationImageSrc}
+              alt="Façade du point de vente Galilée Ivoire Service"
               className="w-full max-h-[80vh] object-contain bg-black"
             />
           </div>

@@ -5,6 +5,7 @@ import {
   conversations,
   invoiceItems,
   invoices,
+  landListings,
   members,
   messages,
   products,
@@ -25,9 +26,11 @@ import {
   type InvoiceDocType,
   type InvoiceLineItem,
   type InvoiceStatus,
+  type LandListing,
   type Member,
   type PaymentMethod,
   type Product,
+  type PublicActivityEvent,
   type ProductPole,
   type PurchaseOrder,
   type PurchaseOrderLineItem,
@@ -38,6 +41,7 @@ import {
   type UserRole,
 } from '../types/app.ts';
 import { type PosterFormat, type PosterModelId } from '../types/poster.ts';
+import { parseProductPriceEntry } from '../utils/priceHistory.ts';
 import {
   deleteInvoiceFromSupabase,
   deleteMemberFromSupabase,
@@ -46,6 +50,7 @@ import {
   syncAuditLogToSupabase,
   syncConversationToSupabase,
   syncInvoiceToSupabase,
+  syncLandListingToSupabase,
   syncMemberToSupabase,
   syncMessageToSupabase,
   syncProductsToSupabase,
@@ -442,6 +447,20 @@ export async function listMembersForUser(
   } catch (error) {
     console.error('Database query failed in listMembersForUser:', error);
     throw new Error('Impossible de charger les membres.', { cause: error });
+  }
+}
+
+export async function getMemberById(memberId: string): Promise<Member | null> {
+  try {
+    const [row] = await db
+      .select()
+      .from(members)
+      .where(eq(members.id, memberId))
+      .limit(1);
+    return row ? mapMemberRow(row) : null;
+  } catch (error) {
+    console.error('Database query failed in getMemberById:', error);
+    throw new Error('Impossible de charger le membre.', { cause: error });
   }
 }
 
@@ -1062,6 +1081,197 @@ export async function listPriceAuditLogs(): Promise<AuditLog[]> {
   }
 }
 
+export async function listPublicActivity(): Promise<PublicActivityEvent[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(auditLogs)
+      .where(
+        or(
+          ilike(auditLogs.action, '%prix%'),
+          ilike(auditLogs.action, '%tarif%'),
+          ilike(auditLogs.action, '%marge%'),
+          eq(auditLogs.action, 'Ajout article catalogue'),
+          ilike(auditLogs.action, 'réappro %'),
+          eq(auditLogs.action, 'Réception bon fournisseur (+ Stock)')
+        )
+      )
+      .orderBy(desc(auditLogs.createdAt))
+      .limit(200);
+    const productRows = await db
+      .select({ id: products.id, name: products.name })
+      .from(products);
+
+    return rows.flatMap((row): PublicActivityEvent[] => {
+      const createdAt = toIso(row.createdAt);
+      const action = row.action.toLowerCase();
+      const target = row.targetLabel ?? '';
+      const productId = target.match(/\[#([^\]]+)\]/)?.[1];
+
+      if (action.startsWith('réappro ')) {
+        return [
+          {
+            id: row.id,
+            type: 'restock',
+            createdAt,
+            productId,
+            productName: row.action.slice('Réappro '.length).trim(),
+            detail: target,
+          },
+        ];
+      }
+
+      if (action === 'réception bon fournisseur (+ stock)') {
+        const itemCount = target.match(/(\d+)\s+article/i)?.[1];
+        return [
+          {
+            id: row.id,
+            type: 'restock',
+            createdAt,
+            detail: itemCount
+              ? `Réapprovisionnement de ${itemCount} article(s) reçu(s)`
+              : 'Réapprovisionnement reçu',
+          },
+        ];
+      }
+
+      const log: AuditLog = {
+        id: row.id,
+        actorUid: row.actorUid,
+        actorName: row.actorName,
+        actorRole: row.actorRole as UserRole,
+        action: row.action,
+        targetLabel: row.targetLabel ?? undefined,
+        createdAt,
+      };
+      const price = parseProductPriceEntry(log);
+      if (
+        price.newRetailFcfa === null &&
+        price.newWholesaleFcfa === null
+      ) {
+        return [];
+      }
+      const isCreation = action.includes('ajout article');
+      const retailChanged =
+        price.oldRetailFcfa !== null &&
+        price.newRetailFcfa !== null &&
+        price.oldRetailFcfa !== price.newRetailFcfa;
+      const wholesaleChanged =
+        price.oldWholesaleFcfa !== null &&
+        price.newWholesaleFcfa !== null &&
+        price.oldWholesaleFcfa !== price.newWholesaleFcfa;
+      if (!isCreation && !retailChanged && !wholesaleChanged) return [];
+
+      const productName =
+        productRows.find((product) => product.id === productId)?.name ??
+        target.match(/^(.+?)\s+\((?:Détail|Stock|Coût)\b/i)?.[1] ??
+        target.split(' [#')[0] ??
+        'Article';
+
+      return [
+        {
+          id: row.id,
+          type: 'price_change',
+          createdAt,
+          productId,
+          productName,
+          oldRetailPriceFcfa: price.oldRetailFcfa ?? undefined,
+          newRetailPriceFcfa: price.newRetailFcfa ?? undefined,
+          oldWholesalePriceFcfa: price.oldWholesaleFcfa ?? undefined,
+          newWholesalePriceFcfa: price.newWholesaleFcfa ?? undefined,
+        },
+      ];
+    });
+  } catch (error) {
+    console.error('Database query failed in listPublicActivity:', error);
+    throw new Error("Impossible de charger les actualités publiques.", {
+      cause: error,
+    });
+  }
+}
+
+function mapLandListing(row: typeof landListings.$inferSelect): LandListing {
+  return {
+    id: row.id,
+    title: row.title,
+    location: row.location,
+    priceFcfa: row.priceFcfa,
+    description: row.description,
+    contactPhone: row.contactPhone,
+    isPublished: row.isPublished,
+    createdAt: toIso(row.createdAt),
+    updatedAt: toIso(row.updatedAt),
+  };
+}
+
+export async function listPublishedLandListings(): Promise<LandListing[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(landListings)
+      .where(eq(landListings.isPublished, true))
+      .orderBy(desc(landListings.createdAt));
+    return rows.map(mapLandListing);
+  } catch (error) {
+    console.error('Database query failed in listPublishedLandListings:', error);
+    throw new Error('Impossible de charger les terrains publiés.', {
+      cause: error,
+    });
+  }
+}
+
+export async function listLandListingsForAdmin(): Promise<LandListing[]> {
+  try {
+    const rows = await db
+      .select()
+      .from(landListings)
+      .orderBy(desc(landListings.updatedAt));
+    return rows.map(mapLandListing);
+  } catch (error) {
+    console.error('Database query failed in listLandListingsForAdmin:', error);
+    throw new Error('Impossible de charger les annonces de terrains.', {
+      cause: error,
+    });
+  }
+}
+
+export async function upsertLandListing(
+  listing: LandListing
+): Promise<LandListing> {
+  try {
+    const now = new Date();
+    const createdAt = new Date(listing.createdAt);
+    const [saved] = await db
+      .insert(landListings)
+      .values({
+        ...listing,
+        createdAt: Number.isNaN(createdAt.getTime()) ? now : createdAt,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: landListings.id,
+        set: {
+          title: listing.title,
+          location: listing.location,
+          priceFcfa: listing.priceFcfa,
+          description: listing.description,
+          contactPhone: listing.contactPhone,
+          isPublished: listing.isPublished,
+          updatedAt: now,
+        },
+      })
+      .returning();
+    const mapped = mapLandListing(saved);
+    void syncLandListingToSupabase(mapped);
+    return mapped;
+  } catch (error) {
+    console.error('Database query failed in upsertLandListing:', error);
+    throw new Error("Impossible d'enregistrer l'annonce du terrain.", {
+      cause: error,
+    });
+  }
+}
+
 export async function insertAuditLog(
   actorUid: string,
   actorName: string,
@@ -1107,7 +1317,17 @@ export async function syncAllRecordsToSupabase(
   uid: string
 ): Promise<{ syncedProducts: number; syncedInvoices: number }> {
   try {
-    const [allUsers, allProducts, currentSettings, allMembers, allInvoices, allPos, convBundle, allLogs] =
+    const [
+      allUsers,
+      allProducts,
+      currentSettings,
+      allMembers,
+      allInvoices,
+      allPos,
+      allLandListings,
+      convBundle,
+      allLogs,
+    ] =
       await Promise.all([
         db.select().from(users),
         listOrSeedProducts(),
@@ -1115,6 +1335,7 @@ export async function syncAllRecordsToSupabase(
         listMembersForUser(uid, 'super_admin'),
         listInvoicesForUser(uid, 'super_admin'),
         listPurchaseOrdersForUser(uid, 'super_admin'),
+        listLandListingsForAdmin(),
         listConversationsAndMessages(uid, 'super_admin'),
         listAuditLogs(),
       ]);
@@ -1131,6 +1352,7 @@ export async function syncAllRecordsToSupabase(
       syncSettingsToSupabase(currentSettings),
       syncProductsToSupabase(allProducts),
       ...allMembers.map((m) => syncMemberToSupabase(m)),
+      ...allLandListings.map((listing) => syncLandListingToSupabase(listing)),
       ...allInvoices.map((inv) => syncInvoiceToSupabase(inv)),
       ...allPos.map((po) => syncPurchaseOrderToSupabase(po)),
       ...convBundle.conversations.map((c) => syncConversationToSupabase(c)),

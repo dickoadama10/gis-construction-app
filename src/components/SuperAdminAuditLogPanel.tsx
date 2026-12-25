@@ -319,7 +319,7 @@ export const SuperAdminAuditLogPanel: React.FC<SuperAdminAuditLogPanelProps> = (
       <div className="p-6 border-b border-slate-200 dark:border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <span>Collection Firestore : auditLogs</span>
+            <span>Journal d’audit · PostgreSQL / Supabase</span>
             <span aria-hidden="true">·</span>
             <span>Piste d’audit immuable</span>
             <span aria-hidden="true">·</span>

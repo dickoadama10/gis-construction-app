@@ -72,6 +72,18 @@ export const storeSettings = pgTable('store_settings', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
+export const landListings = pgTable('land_listings', {
+  id: text('id').primaryKey(),
+  title: text('title').notNull(),
+  location: text('location').notNull(),
+  priceFcfa: integer('price_fcfa').notNull(),
+  description: text('description').notNull(),
+  contactPhone: text('contact_phone').notNull(),
+  isPublished: boolean('is_published').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
 export const products = pgTable('products', {
   id: text('id').primaryKey(),
   barcode: text('barcode').notNull().default(''),

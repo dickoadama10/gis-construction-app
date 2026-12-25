@@ -1,11 +1,13 @@
-import { auth } from '../firebase';
+import { supabase } from '../supabase';
 import {
   AuditLog,
   ChatMessage,
   Conversation,
   Invoice,
+  LandListing,
   Member,
   Product,
+  PublicActivityEvent,
   PurchaseOrder,
   StoreSettings,
   UserRole,
@@ -26,14 +28,13 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  const currentUser = auth.currentUser;
-  if (currentUser) {
-    try {
-      const token = await currentUser.getIdToken();
-      headers.Authorization = `Bearer ${token}`;
-    } catch {
-      // Offline or cached token unavailable; allow request to fall through to SW/offline handling
-    }
+  const {
+    data: { session },
+    error,
+  } = await supabase.auth.getSession();
+  if (error) throw error;
+  if (session?.access_token) {
+    headers.Authorization = `Bearer ${session.access_token}`;
   }
   return headers;
 }
@@ -75,6 +76,43 @@ export function fetchSqlProducts(): Promise<Product[]> {
 
 export function fetchSqlSettings(): Promise<StoreSettings> {
   return apiRequest<StoreSettings>('/api/settings', { method: 'GET' }, false);
+}
+
+export function fetchSqlPublicActivity(): Promise<PublicActivityEvent[]> {
+  return apiRequest<PublicActivityEvent[]>(
+    '/api/public-activity',
+    { method: 'GET' },
+    false
+  );
+}
+
+export function fetchSqlLandListings(): Promise<LandListing[]> {
+  return apiRequest<LandListing[]>(
+    '/api/land-listings',
+    { method: 'GET' },
+    false
+  );
+}
+
+export function fetchSqlLandListingsForAdmin(): Promise<LandListing[]> {
+  return apiRequest<LandListing[]>('/api/admin/land-listings', {
+    method: 'GET',
+  });
+}
+
+export function saveSqlLandListing(
+  listing: LandListing,
+  isNew: boolean
+): Promise<LandListing> {
+  return apiRequest<LandListing>(
+    isNew
+      ? '/api/land-listings'
+      : `/api/land-listings/${encodeURIComponent(listing.id)}`,
+    {
+      method: isNew ? 'POST' : 'PUT',
+      body: JSON.stringify(listing),
+    }
+  );
 }
 
 export function fetchSqlWorkspace(): Promise<WorkspacePayload> {
