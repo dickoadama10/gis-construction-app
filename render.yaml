@@ -5,7 +5,7 @@ services:
     region: frankfurt
     plan: free
     branch: main
-    buildCommand: npm install --include=dev && npm run build
+    buildCommand: bun install --frozen-lockfile && bun run build
     startCommand: npm start
     healthCheckPath: /
     envVars:
